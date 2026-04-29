@@ -7,7 +7,7 @@ Intel RealSense D455 카메라로 손그림을 실시간 촬영하여 [Meta Anim
 - 🎥 **RealSense D455 실시간 프리뷰** — 전용 캡처 스레드로 프레임 스틸링·메인 스레드 블로킹 제거
 - ✂️ **자동 전처리** — 흰 배경 기반 원근 보정 및 정사각 크롭(OpenCV)
 - 🤖 **로컬 ML 추론** — 캐릭터 검출(MaskR-CNN) + 포즈 추정(HRNet 계열) on TorchServe
-- 🦴 **자동 리깅 + BVH 리타겟** — 6종 모션(dab, jumping, wave_hello 등)을 그림에 맞춰 변형
+- 🦴 **자동 리깅 + BVH 리타겟** — 6종 모션(dab, jumping, wave_hello, zombie, jumping_jacks, jesse_dance)을 그림에 맞춰 변형
 - 🎬 **2D 스킨드 메쉬 렌더** — OpenGL 기반 GIF/MP4 출력
 - 🖥️ **tkinter GUI** — 라이브 프리뷰, 모션 선택, TorchServe 상태 표시, 결과 재생
 
@@ -43,8 +43,8 @@ Intel RealSense D455 카메라로 손그림을 실시간 촬영하여 [Meta Anim
 
 ```bash
 # 저장소 클론
-git clone https://github.com/Shinhyoung/2.5DLiveDrawing.git
-cd 2.5DLiveDrawing
+git clone https://github.com/Shinhyoung/AnimatedSketch.git
+cd AnimatedSketch
 
 # 자동 설치 (AnimatedDrawings clone + conda 환경 + 의존성 + .mar 모델 다운로드)
 setup_env.bat          # Windows
@@ -112,20 +112,21 @@ tools/cloudflared.exe tunnel --url http://localhost:7860
 
 ## 사용 가능한 모션
 
-| 이름 | 설명 | 호환 스켈레톤 |
-|---|---|---|
-| `dab` | 팔을 얼굴로 접는 댑 춤 (기본값) | fair1 |
-| `jumping` | 제자리 점프 | fair1 |
-| `wave_hello` | 손 흔들며 인사 | fair1 |
-| `zombie` | 좀비 걸음 | fair1 |
-| `jumping_jacks` | 팔벌려뛰기 | cmu1 |
+| 이름 | 설명 | BVH 스켈레톤 | 적용 리타겟 |
+|---|---|---|---|
+| `dab` | 팔을 얼굴로 접는 댑 춤 (기본값) | fair1 | `fair1_ppf` |
+| `jumping` | 제자리 점프 | fair1 | `fair1_ppf` |
+| `wave_hello` | 손 흔들며 인사 | fair1 | `fair1_ppf` |
+| `zombie` | 좀비 걸음 | fair1 | `fair1_ppf` |
+| `jumping_jacks` | 팔벌려뛰기 | cmu1 | `cmu1_pfp` |
+| `jesse_dance` | 자유 댄스 (가장 긴 1,007 프레임) | rokoko | `mixamo_fff` |
 
-모션별 호환 리타겟은 [pipeline/animation_runner.py](pipeline/animation_runner.py)의 `MOTION_RETARGET_MAP`에서 자동으로 결정됩니다.
+모션 선택 시 호환 리타겟은 [pipeline/animation_runner.py](pipeline/animation_runner.py)의 `MOTION_RETARGET_MAP`에서 자동 결정됩니다. GUI/웹 데모 드롭다운은 `AnimatedDrawings/examples/config/motion/*.yaml`을 스캔해 자동 갱신되므로, BVH 파일과 motion config YAML을 추가하면 별도 코드 변경 없이 새 모션이 노출됩니다.
 
 ## 프로젝트 구조
 
 ```
-2.5DLiveDrawing/
+AnimatedSketch/
 ├── main.py                              엔트리포인트 (GUI / 헤드리스)
 ├── requirements.txt                     Python 의존성
 ├── setup_env.{bat,sh}                   환경 자동 설치
@@ -138,13 +139,15 @@ tools/cloudflared.exe tunnel --url http://localhost:7860
 │   ├── torchserve_launcher.py           TorchServe 프로세스 제어 (Docker 대체)
 │   ├── torchserve_client.py             REST 클라이언트
 │   ├── annotation_runner.py             image_to_annotations 래퍼
-│   └── animation_runner.py              MVC YAML 생성 + 서브프로세스 렌더
+│   └── animation_runner.py              MVC YAML 생성 + 서브프로세스 렌더 + 모션→리타겟 매핑
 ├── gui/
 │   ├── main_window.py                   tkinter 메인창
 │   ├── camera_preview.py                라이브 프리뷰(스레드 분리)
 │   └── result_viewer.py                 GIF/MP4 재생
+├── demo/
+│   └── app.py                           Gradio 웹 데모
 ├── scripts/
-│   └── render_animation_cli.py          GLFW 렌더 자식 프로세스 진입점
+│   └── render_animation_cli.py          GLFW 렌더 자식 프로세스 진입점 (창 숨김)
 ├── config/
 │   ├── app_config.yaml                  앱 설정
 │   └── torchserve_config.properties     TorchServe 설정
@@ -152,7 +155,8 @@ tools/cloudflared.exe tunnel --url http://localhost:7860
 ├── AnimatedDrawings/                    (gitignore — setup에서 clone)
 ├── model_store/                         (gitignore — setup에서 .mar 다운로드)
 ├── output/                              (gitignore — 런타임 산출물)
-└── logs/                                (gitignore — TorchServe 로그)
+├── logs/                                (gitignore — TorchServe 로그)
+└── tools/                               (gitignore — cloudflared 등 로컬 바이너리)
 ```
 
 ## 설계 포인트
@@ -166,7 +170,7 @@ Meta 공식 AnimatedDrawings는 Docker Compose로 TorchServe를 기동하지만,
 - **TorchServe 헬스체크**: 동기 HTTP 호출을 `ts-health` 데몬 스레드로 분리.
 
 ### 3. Windows GLFW 제약 대응
-AnimatedDrawings의 `render.start()`는 GLFW로 OpenGL 창을 생성하는데, Windows에서 **GLFW는 메인 스레드 외부에서 창을 만들 수 없습니다**. GUI의 워커 스레드에서 렌더를 직접 호출하면 실패하므로, [scripts/render_animation_cli.py](scripts/render_animation_cli.py)를 자식 프로세스로 실행하여 깨끗한 메인 스레드에서 GLFW가 동작하도록 분리했습니다.
+AnimatedDrawings의 `render.start()`는 GLFW로 OpenGL 창을 생성하는데, Windows에서 **GLFW는 메인 스레드 외부에서 창을 만들 수 없습니다**. GUI의 워커 스레드에서 렌더를 직접 호출하면 실패하므로, [scripts/render_animation_cli.py](scripts/render_animation_cli.py)를 자식 프로세스로 실행하여 깨끗한 메인 스레드에서 GLFW가 동작하도록 분리했습니다. 또한 자식 프로세스는 `glfw.create_window`를 monkey-patch하여 `VISIBLE=False` 힌트를 주입하므로 **렌더 중 빈 창이 노출되지 않습니다**.
 
 ## 오류 해결
 
@@ -176,7 +180,8 @@ AnimatedDrawings의 `render.start()`는 GLFW로 OpenGL 창을 생성하는데, W
 | `torchserve: command not found` | `conda activate animated_drawings` 먼저 실행 |
 | `Empty reply from server` | 모델 로딩 중 — 20~30초 추가 대기 |
 | 포트 8080 사용 중 | 기존 프로세스 종료 또는 [config/torchserve_config.properties](config/torchserve_config.properties)에서 포트 변경 |
-| GUI에서 "애니메이션 렌더 실패" | 모션-리타겟 불일치 — 5종 표준 모션만 사용 |
+| GUI에서 "애니메이션 렌더 실패" | 지원 6종 모션 외 사용 — 드롭다운 목록에서만 선택 |
+| 웹 데모 GIF 다운로드가 PNG 한 프레임만 저장됨 | `gr.Image` 위젯 툴바 ↓ 아이콘 사용 금지 — **📥 애니메이션 GIF 다운로드** 영역에서 받기 |
 | 프리뷰 멈춤 현상 | RealSense USB 3.0 직결 확인, 다른 카메라 앱 종료 |
 | `.model_server.pid` PermissionError | 재기동 전 `stop_torchserve` 실행 또는 pid 파일 수동 삭제 |
 
