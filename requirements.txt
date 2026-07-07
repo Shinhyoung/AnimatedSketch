@@ -26,3 +26,10 @@ scipy>=1.9.0
 
 # 웹 데모 (Python 3.8 호환 gradio 3.x)
 gradio>=3.50,<4
+
+# 커스텀 비디오 모션 추출 (BlazePose 3D, Apache 2.0)
+# 0.10.12+ 는 list[T] 등 Python 3.9+ 문법을 사용하므로 3.8 환경에서는 0.10.5~0.10.11만 동작.
+mediapipe>=0.10.5,<=0.10.11
+
+# 실시간 미러링 (OSC UDP)
+python-osc>=1.8.0

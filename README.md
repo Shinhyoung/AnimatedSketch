@@ -8,8 +8,11 @@ Intel RealSense D455 카메라로 손그림을 실시간 촬영하여 [Meta Anim
 - ✂️ **자동 전처리** — 흰 배경 기반 원근 보정 및 정사각 크롭(OpenCV)
 - 🤖 **로컬 ML 추론** — 캐릭터 검출(MaskR-CNN) + 포즈 추정(HRNet 계열) on TorchServe
 - 🦴 **자동 리깅 + BVH 리타겟** — 6종 모션(dab, jumping, wave_hello, zombie, jumping_jacks, jesse_dance)을 그림에 맞춰 변형
+- 📹 **비디오 → 커스텀 모션** — 임의의 .mp4 영상을 MediaPipe BlazePose 3D로 분석해 Mixamo BVH로 변환 후 캐릭터에 적용 (Apache 2.0 라이선스)
+- 🔧 **주석 수동 보정** — AnimatedDrawings 공식 `fix_annotations` Flask 앱을 GUI/Gradio에서 한 번 클릭으로 띄우고, 보정 후 같은 세션을 다시 렌더
 - 🎬 **2D 스킨드 메쉬 렌더** — OpenGL 기반 GIF/MP4 출력
 - 🖥️ **tkinter GUI** — 라이브 프리뷰, 모션 선택, TorchServe 상태 표시, 결과 재생
+- 🪞 **실시간 미러링** — RealSense/웹캠 + MediaPipe로 33 keypoint를 뽑아 OSC로 렌더 프로세스에 전달, 캐릭터가 사용자를 실시간으로 따라함 (1인 트래킹)
 
 ## 동작 흐름
 
@@ -123,6 +126,140 @@ tools/cloudflared.exe tunnel --url http://localhost:7860
 
 모션 선택 시 호환 리타겟은 [pipeline/animation_runner.py](pipeline/animation_runner.py)의 `MOTION_RETARGET_MAP`에서 자동 결정됩니다. GUI/웹 데모 드롭다운은 `AnimatedDrawings/examples/config/motion/*.yaml`을 스캔해 자동 갱신되므로, BVH 파일과 motion config YAML을 추가하면 별도 코드 변경 없이 새 모션이 노출됩니다.
 
+## 비디오에서 커스텀 모션 추출 (.mp4 → BVH)
+
+GUI/웹 데모/CLI에서 **모션 소스를 "비디오"로 선택**하면 임의의 영상을 분석해 손그림 캐릭터에 적용합니다.
+
+```
+.mp4 → MediaPipe BlazePose 3D (33개 3D 키포인트)
+     → IK + Mixamo 본 이름 BVH 작성 (pipeline/bvh_writer.py)
+     → 임시 motion config YAML 생성
+     → 기존 mixamo_fff retarget 으로 캐릭터에 적용
+```
+
+**CLI 사용 예**:
+```bash
+python main.py --image draw.png --custom-video dance.mp4 \
+               --output ./output/custom_run --headless
+```
+
+**구성 요소 / 라이선스**:
+| 도구 | 라이선스 | 용도 |
+|---|---|---|
+| MediaPipe Pose (BlazePose GHUM 3D) | Apache 2.0 | 비디오 → 3D 키포인트 |
+| 자체 IK + BVH 작성 ([pipeline/bvh_writer.py](pipeline/bvh_writer.py)) | MIT (본 저장소) | 3D 키포인트 → Mixamo BVH |
+
+**입력 가이드**:
+- 인물 한 명이 명확히 보이는 영상 (전신 또는 상반신)
+- 카메라가 고정된 영상이 가장 안정적 (흔들리는 영상은 결과가 불안정할 수 있음)
+- 영상 길이/해상도에 제한은 없으나, 처리 시간은 영상 길이의 0.5~2배 (해상도·CPU에 따라 다름)
+- 첫 실행 시 MediaPipe가 작은 모델 가중치(약 9MB)를 자동 다운로드합니다
+
+**처리 흐름**:
+1. 자식 프로세스에서 OpenCV로 프레임 디코딩 → MediaPipe Pose `model_complexity=2`로 3D world landmarks 추출 (단위: 미터)
+2. 미터 → 센티미터 + Y/Z 부호 반전 좌표 변환 (BVH: +Y up, +X 캐릭터-왼쪽, +Z 앞=화면 쪽)
+3. 트렁크는 어깨선·힙선·척추선으로 frame 구성, 사지는 per-joint swing 회전(rest 방향 → 실제 방향)
+4. `Yrotation Xrotation Zrotation` 채널 + intrinsic YXZ Euler로 BVH 작성 (rokoko/jesse_dance와 동일 컨벤션)
+5. `mixamo_fff` retarget이 본 이름 매칭으로 캐릭터에 적용
+
+> **Z 부호 반전 이유**: MediaPipe는 "smaller z = 카메라에 가까움"인데 AnimatedDrawings는 forward 축을 +X로 정렬한 뒤 X좌표가 큰 본을 앞에 렌더한다 ([animated_drawing.py:402-407](AnimatedDrawings/animated_drawings/model/animated_drawing.py#L402-L407)). 우리 BVH의 +Z가 회전 후 +X가 되므로 두 컨벤션을 맞추려면 부호 반전이 필요. 이 처리 덕분에 손이 얼굴 앞에 있을 때 정확히 가림 효과가 적용된다.
+
+## 실시간 미러링 (카메라 → 캐릭터)
+
+카메라 앞에서 움직이면 손그림 캐릭터가 실시간으로 따라 합니다. 두 개의 자식 프로세스가 OSC(UDP)로 통신합니다.
+
+```
+┌─ 카메라 프로세스 (pipeline/live_pose_sender.py) ─────────────┐
+│  RealSense/웹캠 → MediaPipe BlazePose (33 landmarks)         │
+│  → OSC /pose/frame  (localhost:9000)                         │
+└────────────────────────┬─────────────────────────────────────┘
+                         │ UDP
+┌────────────────────────▼─────────────────────────────────────┐
+│  렌더 프로세스 (scripts/live_mirror_cli.py, GLFW 메인 스레드) │
+│  LivePoseReceiver ← OSC                                       │
+│  → Retargeter.update_from_live_landmarks(landmarks)          │
+│  → 캐릭터 rig 갱신 → GLFW 렌더 (30~60 fps)                    │
+└──────────────────────────────────────────────────────────────┘
+```
+
+### Gradio에서 시작
+
+1. 이미지 업로드/웹캠 촬영으로 캐릭터 하나 생성 (`char_cfg.yaml` 확보)
+2. **🎥 실시간 미러링** Accordion → 카메라 소스(RealSense/웹캠) 선택 → **▶ 시작**
+3. 별도 GLFW 창이 열림 (Gradio 안 재생 아님). 카메라 앞에서 움직이면 캐릭터가 따라함
+4. 종료: GLFW 창에서 `Q`/`ESC` 또는 UI의 **⏹ 정지**
+
+**디버그 옵션 (두 창을 나란히 비교)**:
+- **🐛 카메라 미리보기 창 표시** — OpenCV 창에 MediaPipe 33 keypoint 오버레이. 좌상단 `POSE OK`/`NO POSE` 라벨로 검출 상태 확인
+- **🦴 캐릭터 뼈대(rig) 오버레이 표시** — GLFW 창에 캐릭터 스켈레톤을 텍스처 위에 표시
+
+RealSense 첫 프레임 수신 실패 시 자동으로 웹캠으로 폴백합니다.
+
+### CLI 사용
+
+```bash
+# 별도 터미널 A: 카메라 → OSC
+python -m pipeline.live_pose_sender --source realsense --preview
+
+# 별도 터미널 B: OSC → 캐릭터 렌더
+python scripts/live_mirror_cli.py --char-dir output/web/<세션>/char --draw-rig
+```
+
+### 조인트 매핑
+
+Retargeter는 총 **10개 조인트**를 실시간 구동합니다 (config: [mixamo_fff.yaml](AnimatedDrawings/examples/config/retarget/mixamo_fff.yaml)):
+
+| 캐릭터 조인트 | BVH 뼈 (부모→자식) | MediaPipe 랜드마크 |
+|---|---|---|
+| torso | Hips → Spine2 | mid-hip → 어깨-힙 85% 지점 |
+| neck | Hips → Head | mid-hip → 목 근사(코↔중간어깨) |
+| left/right_elbow | LeftArm/RightArm → LeftForeArm/RightForeArm | ELBOW(13/14) → WRIST(15/16) |
+| left/right_hand | LeftForeArm/RightForeArm → LeftHand/RightHand | WRIST(15/16) → INDEX(19/20) |
+| left/right_knee | LeftUpLeg/RightUpLeg → LeftLeg/RightLeg | HIP(23/24) → KNEE(25/26) |
+| left/right_foot | LeftLeg/RightLeg → LeftFoot/RightFoot | KNEE(25/26) → ANKLE(27/28) |
+
+어깨·힙은 트렁크 회전으로 함께 갱신됩니다. MediaPipe의 얼굴·발가락 세부 랜드마크는 사용하지 않습니다.
+
+### 성능·주의
+
+- **캡처→렌더 지연**: 약 80~120 ms (MediaPipe 추론 + OSC UDP + 렌더 한 프레임)
+- **1인 트래킹만** 지원 — 여러 명이 프레임에 잡히면 MediaPipe가 하나만 채택
+- **거울 시점**: MediaPipe의 `LEFT_*`는 subject 본인 기준 왼쪽. 캐릭터가 카메라를 향해 서 있다고 가정한 거울 반사로 동작합니다
+- **T-pose 시작 불필요** — Retargeter는 매 프레임 실제 조인트 사이 벡터로 방향을 재계산하므로 rest pose 캘리브레이션이 필요 없습니다
+
+### 구현 파일
+
+- [pipeline/live_pose_sender.py](pipeline/live_pose_sender.py) — RealSense/웹캠 + MediaPipe → OSC 브로드캐스터
+- [pipeline/live_pose_receiver.py](pipeline/live_pose_receiver.py) — OSC UDP 서버(daemon 스레드) + 스레드-안전 최신 스냅샷
+- [scripts/live_mirror_cli.py](scripts/live_mirror_cli.py) — 렌더 자식 프로세스 진입점 (임시 seed BVH + motion cfg 생성)
+- [AnimatedDrawings/animated_drawings/controller/live_stream_controller.py](AnimatedDrawings/animated_drawings/controller/live_stream_controller.py) — `live_stream` MODE 컨트롤러. `_tick`에서 최신 스냅샷을 Retargeter에 주입
+- fork 패치: [BVH.from_string()](AnimatedDrawings/animated_drawings/model/bvh.py), [Retargeter.update_from_live_landmarks()](AnimatedDrawings/animated_drawings/model/retargeter.py) (모두 `LIVE_MIRROR_PATCH:` 주석 표시)
+
+> **AnimatedDrawings fork 패치 적용**: `AnimatedDrawings/`는 gitignore되므로 fork 수정은 [patches/animated_drawings/](patches/) 디렉터리에 원본 경로 그대로 보관되어 있습니다. `setup_env.{sh,bat}`이 clone 직후 자동으로 덮어씁니다. 기존 설치에 패치만 재적용하려면 [patches/README.md](patches/README.md) 참고.
+
+## 주석 수동 보정 (스켈레톤·마스크 수정)
+
+TorchServe 자동 검출이 어색한 경우(팔이 몸에 붙어 마스크가 합쳐지거나, 무릎 관절 위치가 어긋난 경우 등) **AnimatedDrawings 공식 fix_annotations Flask 앱**을 GUI/Gradio에서 직접 띄울 수 있습니다.
+
+### tkinter GUI
+1. 캡처/이미지 실행으로 char 폴더가 만들어진 후, **`주석 수정 도구 열기 (최근 세션)`** 버튼 클릭
+2. 브라우저가 자동으로 http://localhost:5050 열림 — 스켈레톤 점 드래그, 마스크 윤곽 수정 후 submit
+3. **`이 세션 다시 렌더`** 버튼 클릭 — 수정된 char_cfg.yaml 로 다시 렌더 (이미지 캡처/MediaPipe 추출 없이 렌더만)
+4. **`수정 도구 정지`** 로 Flask 서버 종료
+
+### Gradio 데모
+1. 메인 워크플로우에서 애니메이션을 한 번 생성 (또는 `char 폴더 경로` 입력란에 수동 지정)
+2. **🔧 주석 수정 도구** Accordion 펼치기 → **`수정 도구 열기`**
+3. 표시된 URL을 새 탭에서 열고 보정 후 submit
+4. **`✅ 수정된 주석으로 다시 렌더`** 버튼 → 결과 GIF 미리보기·다운로드
+5. **`수정 도구 정지`** 로 종료
+
+### 동작 방식 ([pipeline/annotation_fixer.py](pipeline/annotation_fixer.py))
+- 자식 프로세스로 `python AnimatedDrawings/examples/fix_annotations.py <char_dir> --port 5050` 실행
+- cwd 를 `AnimatedDrawings/examples` 로 지정 (Flask `template_folder='./fixer_app/'` 상대경로 때문)
+- GUI/Gradio 종료 시 자동 정리 (`atexit` + `_on_close` 훅)
+- 비디오 모션 세션은 `custom_motion.yaml` 을 감지해 재렌더 시 자동 재사용
+
 ## 프로젝트 구조
 
 ```
@@ -139,7 +276,13 @@ AnimatedSketch/
 │   ├── torchserve_launcher.py           TorchServe 프로세스 제어 (Docker 대체)
 │   ├── torchserve_client.py             REST 클라이언트
 │   ├── annotation_runner.py             image_to_annotations 래퍼
-│   └── animation_runner.py              MVC YAML 생성 + 서브프로세스 렌더 + 모션→리타겟 매핑
+│   ├── animation_runner.py              MVC YAML 생성 + 서브프로세스 렌더 + 모션→리타겟 매핑
+│   ├── pose_3d_extractor.py             MediaPipe BlazePose 3D 추출
+│   ├── bvh_writer.py                    3D 키포인트 → Mixamo BVH IK 작성
+│   ├── video_motion_extractor.py        비디오→BVH 오케스트레이터 + custom motion cfg 생성
+│   ├── live_pose_sender.py              실시간: 카메라 + MediaPipe → OSC 브로드캐스트
+│   ├── live_pose_receiver.py            실시간: OSC UDP 서버 + 스냅샷 스토어
+│   └── annotation_fixer.py              fix_annotations Flask 앱 자식 프로세스 관리
 ├── gui/
 │   ├── main_window.py                   tkinter 메인창
 │   ├── camera_preview.py                라이브 프리뷰(스레드 분리)
@@ -147,7 +290,9 @@ AnimatedSketch/
 ├── demo/
 │   └── app.py                           Gradio 웹 데모
 ├── scripts/
-│   └── render_animation_cli.py          GLFW 렌더 자식 프로세스 진입점 (창 숨김)
+│   ├── render_animation_cli.py          GLFW 렌더 자식 프로세스 진입점 (창 숨김)
+│   ├── extract_bvh_cli.py               비디오→BVH 추출 자식 프로세스 진입점
+│   └── live_mirror_cli.py               실시간 미러링 렌더 자식 프로세스 진입점
 ├── config/
 │   ├── app_config.yaml                  앱 설정
 │   └── torchserve_config.properties     TorchServe 설정
@@ -184,6 +329,11 @@ AnimatedDrawings의 `render.start()`는 GLFW로 OpenGL 창을 생성하는데, W
 | 웹 데모 GIF 다운로드가 PNG 한 프레임만 저장됨 | `gr.Image` 위젯 툴바 ↓ 아이콘 사용 금지 — **📥 애니메이션 GIF 다운로드** 영역에서 받기 |
 | 프리뷰 멈춤 현상 | RealSense USB 3.0 직결 확인, 다른 카메라 앱 종료 |
 | `.model_server.pid` PermissionError | 재기동 전 `stop_torchserve` 실행 또는 pid 파일 수동 삭제 |
+| 비디오 모션이 비뚤어지거나 떨림 | 인물이 명확히 보이는 정면/측면 고정 카메라 권장. 흔들리는 핸드헬드 영상은 BlazePose 검출이 불안정 |
+| "비디오에서 사람을 한 명도 검출하지 못했습니다" | 영상 첫 프레임부터 인물이 보이는지, 너무 작거나 잘리지 않았는지 확인 |
+| 실시간 미러링: RealSense 프레임 timeout | 이전 세션의 좀비 sender가 카메라를 점유. `Get-Process python`으로 확인 후 종료. sender는 첫 프레임 실패 시 웹캠으로 자동 폴백 |
+| 실시간 미러링: 캐릭터가 움직이지 않음 | 미리보기 창에서 `NO POSE` 라벨 확인. 인물이 화면 밖으로 나가거나 조명이 부족하면 검출 실패 |
+| 실시간 미러링: 팔·다리 방향이 반대 | motion config의 `up: "+y"` 확인 ([scripts/live_mirror_cli.py](scripts/live_mirror_cli.py)). bvh_writer 좌표계와 일치해야 함 |
 
 ## 라이선스 / 크레딧
 
@@ -192,6 +342,7 @@ AnimatedDrawings의 `render.start()`는 GLFW로 OpenGL 창을 생성하는데, W
 - [Intel RealSense SDK](https://github.com/IntelRealSense/librealsense) — Apache 2.0
 - [TorchServe](https://github.com/pytorch/serve) — Apache 2.0
 - [OpenMMLab](https://openmmlab.com/) (mmdet / mmpose / mmcv) — Apache 2.0
+- [MediaPipe](https://github.com/google/mediapipe) (BlazePose GHUM 3D) — Apache 2.0
 
 ## 참고
 

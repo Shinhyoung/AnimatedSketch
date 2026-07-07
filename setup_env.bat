@@ -13,7 +13,11 @@ if errorlevel 1 (
 )
 call conda activate animated_drawings
 
-echo === [3/6] AnimatedDrawings ��Ű�� ��ġ ===
+echo === [3/6] AnimatedDrawings package install + live-mirror patches ===
+if exist "patches\animated_drawings" (
+    echo   applying live-mirror patches over AnimatedDrawings\
+    xcopy /E /Y /I patches\animated_drawings\animated_drawings AnimatedDrawings\animated_drawings >nul
+)
 pushd AnimatedDrawings
 pip install -e .
 popd

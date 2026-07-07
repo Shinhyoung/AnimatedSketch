@@ -11,7 +11,11 @@ conda create -y --name animated_drawings python=3.8.13 || echo "[WARN] env may e
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate animated_drawings
 
-echo "=== [3/6] AnimatedDrawings 패키지 설치 ==="
+echo "=== [3/6] AnimatedDrawings 패키지 설치 + 라이브 미러링 패치 ==="
+if [ -d patches/animated_drawings ]; then
+    echo "  applying live-mirror patches over AnimatedDrawings/"
+    cp -r patches/animated_drawings/animated_drawings/* AnimatedDrawings/animated_drawings/
+fi
 pushd AnimatedDrawings
 pip install -e .
 popd
