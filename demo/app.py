@@ -240,9 +240,57 @@ def fixer_stop() -> str:
 
 
 # ---- 실시간 미러링 헬퍼 ----------------------------------------
-def live_mirror_start(manual_char_path: str, camera_source: str, camera_index: int,
-                      show_preview: bool, draw_rig: bool) -> str:
-    """RealSense/웹캠 + MediaPipe 로부터 실시간 포즈를 받아 캐릭터를 별도 GLFW 창에서 구동."""
+def _annotate_image_for_live(image: np.ndarray, progress: gr.Progress) -> Path:
+    """새 세션을 만들어 이미지 → 전처리 → 주석 생성 → char 폴더를 반환.
+
+    animate()의 첫 몇 단계와 동일하지만 애니메이션 렌더는 건너뛴다 — 실시간
+    미러링은 char_cfg.yaml + texture.png + mask.png 만 있으면 되므로.
+    """
+    global LAST_SESSION_DIR
+    if not CLIENT.is_healthy():
+        raise gr.Error(
+            "TorchServe가 응답하지 않습니다. 서버 관리자에게 문의하거나 "
+            "start_torchserve 스크립트를 먼저 실행하세요."
+        )
+
+    session = time.strftime("%Y%m%d_%H%M%S_") + str(int(time.time() * 1000) % 1000)
+    session_dir = OUTPUT_ROOT / session
+    session_dir.mkdir(parents=True, exist_ok=True)
+    LAST_SESSION_DIR = session_dir
+    raw_path = session_dir / "raw.png"
+
+    progress(0.1, desc="이미지 저장 중…")
+    bgr = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
+    cv2.imwrite(str(raw_path), bgr)
+
+    progress(0.3, desc="전처리 (원근 보정 + 정사각 크롭)…")
+    processed = session_dir / "preprocessed.png"
+    try:
+        PREPROCESSOR.process_file(str(raw_path), str(processed))
+    except Exception as e:
+        raise gr.Error(f"전처리 실패: {e}")
+
+    progress(0.6, desc="캐릭터 검출 + 포즈 추정 (TorchServe)…")
+    annot_dir = session_dir / "char"
+    if not run_annotation(str(processed), str(annot_dir)):
+        raise gr.Error(
+            "주석 생성 실패. 흰 배경에 팔다리가 분명한 단일 사람 캐릭터 "
+            "그림인지 확인해주세요."
+        )
+    progress(0.95, desc="실시간 미러링 시작…")
+    return annot_dir
+
+
+def live_mirror_start(image: Optional[np.ndarray], manual_char_path: str,
+                      camera_source: str, camera_index: int,
+                      show_preview: bool, draw_rig: bool,
+                      progress: gr.Progress = gr.Progress()) -> str:
+    """RealSense/웹캠 + MediaPipe 로부터 실시간 포즈를 받아 캐릭터를 별도 GLFW 창에서 구동.
+
+    ``image`` 가 주어지면 자동으로 새 세션을 만들어 전처리·주석 생성을 수행한 뒤
+    그 char 폴더로 미러링을 시작한다. 이미지 없으면 ``manual_char_path`` 또는 최근
+    세션을 사용하는 기존 동작.
+    """
     global LIVE_MIRROR_PROCS
     if LIVE_MIRROR_PROCS is not None:
         rp, sp = LIVE_MIRROR_PROCS
@@ -251,7 +299,10 @@ def live_mirror_start(manual_char_path: str, camera_source: str, camera_index: i
         # 좀비 정리
         LIVE_MIRROR_PROCS = None
 
-    char_dir = _resolve_char_dir(manual_char_path)
+    if image is not None:
+        char_dir = _annotate_image_for_live(image, progress)
+    else:
+        char_dir = _resolve_char_dir(manual_char_path)
     try:
         procs = start_live_mirror(
             char_annotation_dir=str(char_dir),
@@ -271,9 +322,12 @@ def live_mirror_start(manual_char_path: str, camera_source: str, camera_index: i
         "- 디버그 미리보기 창(스켈레톤 오버레이)이 함께 열립니다.\n"
         if show_preview else ""
     )
+    source_note = (
+        "(방금 업로드한 이미지에서 자동 생성됨)" if image is not None else ""
+    )
     return (
         f"✅ 실시간 미러링 실행 중 (별도 GLFW 창).\n\n"
-        f"- 대상 char 폴더: `{char_dir}`\n"
+        f"- 대상 char 폴더: `{char_dir}` {source_note}\n"
         f"- 카메라 소스: `{camera_source}`, index=`{camera_index}`\n"
         f"- OSC 경로: `127.0.0.1:9000`\n"
         f"{preview_msg}\n"
@@ -556,12 +610,20 @@ def build_ui() -> gr.Blocks:
                 로컬 렌더 프로세스에 전달합니다. 캐릭터 렌더는 **별도 GLFW 창**에서
                 뜨며(브라우저 안에서 재생 아님) 1인 트래킹 전용입니다.
 
-                - 자동 모드: 가장 최근에 생성한 char 폴더를 사용 (입력란 비우기)
-                - 수동 모드: char 폴더 경로 지정
+                캐릭터 소스는 아래 셋 중 하나로 결정됩니다 (우선순위 상단→하단):
+                1. **이미지 업로드** — 새 세션을 자동 생성해 주석까지 처리 후 미러링
+                2. **char 폴더 경로** — 이미 만든 char 폴더 지정
+                3. **자동** — 가장 최근에 생성한 char 폴더 사용
                 """
             )
+            live_image_input = gr.Image(
+                label="이미지 업로드 (선택) — 있으면 자동으로 주석 생성 후 미러링",
+                type="numpy",
+                sources=["upload", "webcam"],
+                height=240,
+            )
             live_char_input = gr.Textbox(
-                label="char 폴더 경로 (선택)", value="",
+                label="char 폴더 경로 (선택, 이미지 없을 때만 사용)", value="",
                 placeholder="비워두면 가장 최근 세션을 사용",
             )
             with gr.Row():
@@ -589,7 +651,8 @@ def build_ui() -> gr.Blocks:
 
             live_start_btn.click(
                 fn=live_mirror_start,
-                inputs=[live_char_input, live_source, live_cam_idx, live_preview, live_draw_rig],
+                inputs=[live_image_input, live_char_input, live_source,
+                        live_cam_idx, live_preview, live_draw_rig],
                 outputs=[live_status],
             )
             live_stop_btn.click(
