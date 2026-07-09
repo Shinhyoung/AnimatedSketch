@@ -1,0 +1,24 @@
+# faceid_vision conda env (Python 3.10) — vision 서비스 전용
+# 다인 미러링용: RealSense + YOLO 2.6-pose + FaceID (SCRFD + AdaFace) + OSC 송신
+
+# ---- RealSense ----
+pyrealsense2>=2.55.0
+
+# ---- 얼굴 검출/인식 (vendored/faceid) ----
+insightface>=0.7.3
+onnxruntime-gpu>=1.17.0
+
+# ---- 다인 포즈 트래킹 (YOLO 2.6-pose) ----
+ultralytics>=8.3.0
+torch>=2.0.0
+torchvision>=0.15.0
+
+# ---- OSC 송신 ----
+python-osc>=1.8.0
+
+# ---- 이미지·수치 ----
+opencv-python>=4.8.0
+numpy>=1.24.0
+Pillow>=10.0.0
+scipy>=1.10.0
+PyYAML>=6.0

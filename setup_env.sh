@@ -40,4 +40,12 @@ if [ ! -f config/torchserve_config.properties ]; then
     exit 1
 fi
 
+echo "=== [옵션] 다인 세션용 FaceID ONNX 가중치 배치 ==="
+mkdir -p vendored/faceid/models
+if [ ! -f vendored/faceid/models/scrfd_10g_bnkps.onnx ]; then
+    echo "  scrfd_10g_bnkps.onnx / adaface_ir101.onnx 를 vendored/faceid/models/ 에 배치하세요."
+    echo "  (원본: C:\\0.shinhyoung\\Project\\5.FaceID\\faceid_single\\models\\)"
+fi
+
 echo "✅ 환경 설치 완료. 실행: ./start_torchserve.sh && python main.py"
+echo "다인 세션 사용 시: vision env(insightface + ultralytics) 준비 후 Gradio '🎭 다인 세션' 사용."

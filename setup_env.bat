@@ -36,6 +36,14 @@ if not exist "config\torchserve_config.properties" (
     exit /b 1
 )
 
+echo === [optional] Multi-session FaceID ONNX weights ===
+if not exist "vendored\faceid\models" mkdir vendored\faceid\models
+if not exist "vendored\faceid\models\scrfd_10g_bnkps.onnx" (
+    echo   Place scrfd_10g_bnkps.onnx and adaface_ir101.onnx into vendored\faceid\models\
+    echo   (source: C:\0.shinhyoung\Project\5.FaceID\faceid_single\models\)
+)
+
 echo.
-echo ȯ�� ��ġ �Ϸ�. ����: start_torchserve.bat  ^&^&  python main.py
+echo Environment setup complete. Run: start_torchserve.bat  ^&^&  python main.py
+echo For multi-session: vision env with insightface + ultralytics, then use Gradio "다인 세션" accordion.
 pause

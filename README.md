@@ -13,6 +13,8 @@ Intel RealSense D455 카메라로 손그림을 실시간 촬영하여 [Meta Anim
 - 🎬 **2D 스킨드 메쉬 렌더** — OpenGL 기반 GIF/MP4 출력
 - 🖥️ **tkinter GUI** — 라이브 프리뷰, 모션 선택, TorchServe 상태 표시, 결과 재생
 - 🪞 **실시간 미러링** — RealSense/웹캠 + MediaPipe로 33 keypoint를 뽑아 OSC로 렌더 프로세스에 전달, 캐릭터가 사용자를 실시간으로 따라함 (1인 트래킹)
+- 🎭 **다인 세션 (FaceID 매칭)** — 4~5명이 각자 얼굴 사진 + 손그림을 등록하면 YOLO 다인 트래킹 + SCRFD/AdaFace 얼굴 인식으로 각자의 캐릭터가 자기만 따라 함
+- 🦾 **정확한 pose · 깊이 인식 파이프라인** — YOLO detect+track 위에 **RTMPose ONNX**(rtmpose-x 384×288, AP 79%)로 keypoint를 얻고, **RealSense depth**를 각 keypoint에 aligned-sample해 팔·손 z-order를 정확히 잡음. One Euro 필터로 흔들림 감쇠.
 
 ## 동작 흐름
 
@@ -240,6 +242,158 @@ Retargeter는 총 **10개 조인트**를 실시간 구동합니다 (config: [mix
 
 > **AnimatedDrawings fork 패치 적용**: `AnimatedDrawings/`는 gitignore되므로 fork 수정은 [patches/animated_drawings/](patches/) 디렉터리에 원본 경로 그대로 보관되어 있습니다. `setup_env.{sh,bat}`이 clone 직후 자동으로 덮어씁니다. 기존 설치에 패치만 재적용하려면 [patches/README.md](patches/README.md) 참고.
 
+## 다인 세션 — FaceID로 4~5명 각자 자기 캐릭터에 매칭
+
+여러 명이 동시에 카메라 앞에서 각자의 손그림 캐릭터를 조종합니다.
+
+### 파이프라인
+
+```
+                              ┌──────────────────────────────────┐
+[D455] ──컬러 + depth (aligned)──▶│  vision 서비스 (base env, Py3.13) │
+                              │                                  │
+                              │  1) YOLO 11n(-pose 옵션)          │
+                              │     BotSORT 다인 트래킹           │
+                              │     → person bbox + yolo_tid     │
+                              │                                  │
+                              │  2) RTMPose ONNX (rtmpose-x)      │
+                              │     N개 person crop → 17 kp       │
+                              │                                  │
+                              │  3) RealSense depth 정렬          │
+                              │     kp 위치 5×5 median →         │
+                              │     kp별 z(m)                    │
+                              │                                  │
+                              │  4) One Euro 스무더               │
+                              │     (17 kp × x/y/z + bbox 4채널)  │
+                              │                                  │
+                              │  5) SCRFD + AdaFace 얼굴 인식     │
+                              │     face bbox ↔ person bbox 매칭 │
+                              │     신규 tid + 5초 재검증          │
+                              │                                  │
+                              │  6) Stable ID 시스템              │
+                              │     yolo_tid → stable_id (얼굴)  │
+                              │     프레임 밖 나갔다 돌아와도 유지 │
+                              │                                  │
+                              │  → OSC:                          │
+                              │     /pose/{stable}/frame          │
+                              │       (17×[x,y,c,z])              │
+                              │     /face/{stable}/name           │
+                              │     /session/roster               │
+                              │     /session/frame_size           │
+                              └────────────────┬─────────────────┘
+                                               │ UDP
+                              ┌────────────────▼─────────────────┐
+                              │ renderer (animated_drawings env)  │
+                              │  MultiPoseReceiver (auto-prune 1s)│
+                              │  MultiStreamController            │
+                              │    - COCO17→MP33 (depth 사용)     │
+                              │    - Retargeter live update       │
+                              │    - bbox 중심 x → 씬 x 매핑      │
+                              │  → 단일 GLFW 창에 N명 렌더        │
+                              └──────────────────────────────────┘
+```
+
+### Gradio에서 시작
+
+1. **🎭 다인 세션 (FaceID 매칭 · 4~5명)** Accordion 열기
+2. 참가자마다 **이름 + 얼굴 사진 + 손그림** 입력 (최대 5명, 빈 슬롯은 자동 스킵)
+3. 설정:
+   - vision env (기본 `base` — insightface + ultralytics + rtmlib 필요)
+   - 카메라 소스, 재검증 주기(기본 5초), 유사도 임계값(기본 0.45)
+   - **Pose backend**: `RTMPose ONNX`(권장) 또는 `YOLO-pose`
+   - 🐛 카메라 프리뷰, 🦴 rig 오버레이 등 디버그 옵션
+4. **▶ 다인 세션 시작** 클릭
+   - 얼굴 → `conda run -n base` 로 subprocess에서 FaceDatabase 등록 (Gradio env 는 Py 3.8 이라 insightface 없음)
+   - 손그림 → 전처리 + TorchServe 주석 → char 폴더 자동 생성
+   - `session_config.json` 저장 후 vision + renderer 자식 프로세스 자동 기동
+5. 별도 GLFW 창에 N명 캐릭터가 뜸. 카메라 앞에 등록된 사람들이 서면 각자의 캐릭터가 자기를 따라 함
+6. 종료: GLFW 창의 `Q`/`ESC` 또는 UI의 **⏹ 세션 정지**
+
+### Stable ID 시스템
+
+YOLO의 track_id는 사람이 프레임 밖으로 나갔다 다시 오면 새 값으로 재할당됩니다. 이걸 다운스트림에 그대로 넘기면 캐릭터 매핑이 자꾸 끊기므로, sender 내부에서 **stable_id** 로 재매핑해 브로드캐스트합니다.
+
+- 등록된 참가자 이름마다 영구 `stable_id`(1, 2, ...) 배정
+- 얼굴 인식 성공 시 `yolo_tid → stable_id` 매핑을 저장
+- 매 프레임 pose 는 `stable_id` 채널로 브로드캐스트 (`/pose/{stable_id}/frame`)
+- 미식별 사람은 임시 `10000 + yolo_tid` 채널로 방송 → 얼굴 인식되면 stable 채널로 승격
+- **결과**: 프레임 밖으로 나갔다 다시 들어와도 캐릭터 연결이 끊기지 않음
+
+### 얼굴 인식 트리거 정책 (매 프레임 아님)
+
+- **신규 yolo_tid 등장 시** → 얼굴 인식 1회 → stable_id 매핑
+- **활성 tid는 `REVERIFY_INTERVAL`(기본 5초)마다 재검증** → BotSORT ID 스와핑 감지, 소유권 이전
+- **교차 감지 시 재검증 강제**: person bbox IoU > 0.25 이면 1초 간격 재검증
+- **점수 기반 얼굴↔사람 매칭**: 얼굴이 person 상단(50%) + 크기 비율(30%) + 가로 정렬(20%) 점수 최고 조합에만 할당 (교차 시 first-match 오류 방지)
+
+### RealSense depth 로 정확한 z-order
+
+- vision 서비스가 컬러 + depth 스트림을 함께 열고 `rs.align`으로 정렬
+- 각 keypoint 픽셀 위치의 5×5 patch median 을 샘플 → 무효는 NaN
+- OSC 페이로드에 kp별 z 포함 (17×4 = 74 args), 미터 단위
+- controller 의 [coco17_to_mp33.py](pipeline/coco17_to_mp33.py) 가 hip depth 를 원점으로 hip-center → MediaPipe world convention (smaller z = closer to camera)
+- 결과: 팔이 몸통 앞에 있으면 앞에, 뒤에 있으면 뒤에 그려짐 (깜박임 없음)
+- 웹캠 모드 등 depth 없을 때는 해부학적 정적 z 오프셋 fallback
+
+### 스무딩 (One Euro Filter)
+
+- (17 keypoint × x, y, z) + bbox 4채널을 tid 별 독립 필터로 통과
+- 파라미터: `min_cutoff=1.0`, `beta=0.007` (z 는 beta 절반)
+- 사라진 tid 는 자동 prune
+
+### 조인트 스켈레톤 변환
+
+YOLO/RTMPose 는 COCO 17 keypoint 를 출력하는데, 우리 BVH writer 는 MediaPipe 33 을 기대합니다. [pipeline/coco17_to_mp33.py](pipeline/coco17_to_mp33.py) 가:
+- 힙 중앙 원점화 + bbox 세로(=1.7m 가정) 기반 스케일링
+- 손끝(MP 19,20), 발끝(MP 31,32) 는 이웃 벡터로 외삽
+- z 는 실 depth (hip-center) 우선, 없으면 정적 offset fallback
+
+### 자기완결형 FaceID · RTMPose 이식
+
+두 라이브러리 모두 우리 저장소 내부에 소스/가중치를 이식했습니다.
+
+- **FaceID**: [vendored/faceid/](vendored/faceid/) — SCRFD 10g + AdaFace IR-101 ONNX. 원본 커밋은 [ATTRIBUTION.md](vendored/faceid/ATTRIBUTION.md).
+- **RTMPose**: [vendored/rtmpose/](vendored/rtmpose/) — 우선 `rtmlib` 캐시(`~/.cache/rtmlib/hub/checkpoints/`) 를 자동 탐색, 없으면 vendored/models/ 조회.
+
+ONNX 가중치는 `.gitignore` 되어 있어 setup 시 다운로드/복사가 필요합니다.
+
+### AnimatedDrawings fork 확장
+
+새 컨트롤러 [multi_stream_controller.py](AnimatedDrawings/animated_drawings/controller/multi_stream_controller.py) 가 씬의 N개 AnimatedDrawing 을 각자의 stable_id 로 태그해 매 tick 마다 최신 pose 를 주입합니다. `patches/` 미러가 setup 에서 자동 적용됩니다.
+
+### CLI 사용 (Gradio 없이)
+
+```bash
+# 1) 얼굴 등록 (여러 명 동시)
+conda run -n base python scripts/register_faces_cli.py \
+    --db-path output/multi/mysession/face_db.pkl \
+    --pair "Alice" alice.jpg \
+    --pair "Bob" bob.jpg
+
+# 2) 각 참가자 손그림 → char 폴더 (기존 파이프라인)
+python main.py --image alice_drawing.png --output output/multi/mysession/alice --headless
+
+# 3) session_config.json 을 손으로 작성 (participants 배열, face_db_path 필드 필수)
+
+# 4) vision 서비스 (base env)
+conda run -n base python -m pipeline.multi_pose_sender \
+    --face-db output/multi/mysession/face_db.pkl \
+    --pose-backend rtmpose \
+    --osc-port 9000 --preview
+
+# 5) 렌더 (animated_drawings env)
+python scripts/multi_mirror_cli.py \
+    --session-config output/multi/mysession/session_config.json --draw-rig
+```
+
+### 알려진 리스크
+
+- **track_id 스와핑**: BotSORT 가 완벽하지 않아 사람이 겹치면 ID 가 바뀔 수 있음. `REVERIFY_INTERVAL` + stable_id 시스템으로 최대 그 시간 안에 자동 정정.
+- **얼굴이 완전 폐색되는 순간**: 얼굴 인식 자체가 불가능하니 재검증도 대기. 폐색이 풀리면 자동 정정.
+- **웹캠 모드에서 depth 부재**: 정적 z 오프셋 fallback 이라 팔이 항상 몸통 앞에 그려짐. RealSense D455 사용 권장.
+- **다인 렌더 성능**: N=5명 × 프레임당 5ms retargeter → 25ms/frame. 30fps 는 안정, 60fps 는 여유 없음.
+- **얼굴 인식 임계값**: 기본 0.45. 낮추면 오인식 증가, 높이면 인식 실패 증가. 세션 조명·거리에 따라 조정.
+
 ## 주석 수동 보정 (스켈레톤·마스크 수정)
 
 TorchServe 자동 검출이 어색한 경우(팔이 몸에 붙어 마스크가 합쳐지거나, 무릎 관절 위치가 어긋난 경우 등) **AnimatedDrawings 공식 fix_annotations Flask 앱**을 GUI/Gradio에서 직접 띄울 수 있습니다.
@@ -285,6 +439,12 @@ AnimatedSketch/
 │   ├── video_motion_extractor.py        비디오→BVH 오케스트레이터 + custom motion cfg 생성
 │   ├── live_pose_sender.py              실시간: 카메라 + MediaPipe → OSC 브로드캐스트
 │   ├── live_pose_receiver.py            실시간: OSC UDP 서버 + 스냅샷 스토어
+│   ├── multi_pose_sender.py             다인: RealSense + YOLO track + RTMPose + FaceID + depth 정렬 → OSC 브로드캐스트 (stable_id 시스템)
+│   ├── multi_pose_receiver.py           다인: stable_id 별 스냅샷 (auto-prune) + name 매핑
+│   ├── rtmpose_onnx.py                  RTMPose ONNX(rtmlib) 얇은 어댑터
+│   ├── pose_smoother.py                 One Euro filter (kp x/y/z + bbox)
+│   ├── face_id_client.py                vendored/faceid 어댑터 (등록·식별)
+│   ├── coco17_to_mp33.py                YOLO COCO 17 → MediaPipe 33 근사 변환 (실 depth 사용)
 │   └── annotation_fixer.py              fix_annotations Flask 앱 자식 프로세스 관리
 ├── gui/
 │   ├── main_window.py                   tkinter 메인창
@@ -295,7 +455,20 @@ AnimatedSketch/
 ├── scripts/
 │   ├── render_animation_cli.py          GLFW 렌더 자식 프로세스 진입점 (창 숨김)
 │   ├── extract_bvh_cli.py               비디오→BVH 추출 자식 프로세스 진입점
-│   └── live_mirror_cli.py               실시간 미러링 렌더 자식 프로세스 진입점
+│   ├── live_mirror_cli.py               실시간 미러링 렌더 자식 프로세스 진입점 (1인)
+│   ├── multi_mirror_cli.py              다인 렌더 자식 프로세스 진입점 (N인)
+│   ├── register_faces_cli.py            다인 세션 얼굴 등록 (base env에서 subprocess 실행)
+│   ├── yolo_pose_probe.py               M2 검증: YOLO 다인 트래킹
+│   ├── faceid_verify.py                 M1 검증: FaceID 등록·식별 왕복
+│   └── multi_pose_e2e_probe.py          M3+M4 검증: sender + receiver E2E
+├── vendored/
+│   ├── faceid/                          (자기완결형) SCRFD + AdaFace + DB 소스 복사본
+│   │   ├── src/                         detector/recognizer/face_db/align/utils/augmentor/landmark68
+│   │   ├── models/                      ONNX 가중치 (gitignore, setup에서 배치)
+│   │   └── ATTRIBUTION.md               원본 커밋 해시 명시
+│   └── rtmpose/
+│       ├── models/                      RTMPose ONNX (gitignore, rtmlib 캐시 사용 가능)
+│       └── README.md                    다운로드 가이드
 ├── config/
 │   ├── app_config.yaml                  앱 설정
 │   └── torchserve_config.properties     TorchServe 설정

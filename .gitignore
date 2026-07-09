@@ -6,6 +6,12 @@ AnimatedDrawings/
 model_store/*.mar
 models/*.mar
 
+# Vendored FaceID ONNX 가중치 (SCRFD ~13MB, AdaFace ~260MB — setup에서 다운로드)
+vendored/faceid/models/*.onnx
+
+# Vendored RTMPose ONNX 가중치 (수십~수백MB — rtmlib 캐시 또는 수동 배치)
+vendored/rtmpose/models/*.onnx
+
 # === 런타임 생성물 ===
 output/
 logs/

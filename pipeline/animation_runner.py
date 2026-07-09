@@ -154,6 +154,73 @@ def resolve_retarget(motion: str, fallback: str = "fair1_ppf") -> str:
     return MOTION_RETARGET_MAP.get(motion, fallback)
 
 
+def start_multi_mirror(session_config_path: str,
+                       *,
+                       vision_env: str = "base",
+                       start_sender: bool = True,
+                       camera_source: str = "realsense",
+                       camera_index: int = 0,
+                       reverify_interval: float = 5.0,
+                       similarity_threshold: float = 0.45,
+                       draw_rig: bool = False,
+                       show_preview: bool = False,
+                       pose_backend: str = "yolo") -> tuple:
+    """다인 실시간 미러링 시작. vision(다인 pose+FaceID) + renderer(N인 GLFW) 자식 프로세스 관리.
+
+    vision 은 별도 conda env(``vision_env``)에서 실행 — FaceID/ultralytics 가 있는 env.
+    renderer 는 현재 Gradio 프로세스와 같은 env(animated_drawings).
+
+    Returns:
+        (renderer_proc, vision_proc_or_None)
+    """
+    import json
+    project_root = Path(__file__).resolve().parent.parent
+    session_cfg_path = Path(session_config_path).resolve()
+    if not session_cfg_path.exists():
+        raise FileNotFoundError(f"session config 없음: {session_cfg_path}")
+
+    session = json.loads(session_cfg_path.read_text(encoding="utf-8"))
+    osc_host = str(session.get("osc_host", "127.0.0.1"))
+    osc_port = int(session.get("osc_port", 9000))
+    face_db_path = session.get("face_db_path")
+    if not face_db_path:
+        raise ValueError("session_config.json에 face_db_path 필드 필요")
+
+    render_script = project_root / "scripts" / "multi_mirror_cli.py"
+    if not render_script.exists():
+        raise FileNotFoundError(f"multi_mirror_cli.py 없음: {render_script}")
+    render_cmd = [
+        sys.executable, str(render_script),
+        "--session-config", str(session_cfg_path),
+    ]
+    if draw_rig:
+        render_cmd.append("--draw-rig")
+    logger.info(f"multi_stream render 기동: {' '.join(render_cmd)}")
+    renderer_proc = subprocess.Popen(render_cmd, cwd=str(project_root))
+
+    vision_proc = None
+    if start_sender:
+        vision_cmd = [
+            "conda", "run", "-n", vision_env, "--no-capture-output",
+            "python", "-m", "pipeline.multi_pose_sender",
+            "--source", camera_source,
+            "--camera-index", str(camera_index),
+            "--face-db", str(Path(face_db_path).resolve()),
+            "--osc-host", osc_host,
+            "--osc-port", str(osc_port),
+            "--reverify-interval", str(reverify_interval),
+            "--similarity-threshold", str(similarity_threshold),
+        ]
+        if show_preview:
+            vision_cmd.append("--preview")
+        if pose_backend and pose_backend != "yolo":
+            vision_cmd.extend(["--pose-backend", pose_backend])
+        logger.info(f"multi_pose_sender 기동 (env={vision_env}): {' '.join(vision_cmd)}")
+        vision_proc = subprocess.Popen(vision_cmd, cwd=str(project_root))
+
+    return renderer_proc, vision_proc
+
+
 def start_live_mirror(char_annotation_dir: str,
                       osc_host: str = "127.0.0.1",
                       osc_port: int = 9000,

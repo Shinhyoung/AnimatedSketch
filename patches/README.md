@@ -22,9 +22,10 @@ Copy-Item -Recurse -Force patches\animated_drawings\animated_drawings\* Animated
 |---|---|
 | `animated_drawings/model/bvh.py` | `BVH.from_string()` 클래스메서드 추가 (in-memory BVH 로딩) |
 | `animated_drawings/model/retargeter.py` | `Retargeter.update_from_live_landmarks()` 추가 + init 시 args cache |
-| `animated_drawings/controller/controller.py` | `live_stream` MODE 팩토리 등록 |
-| `animated_drawings/controller/live_stream_controller.py` | 신규 컨트롤러 (OSC 폴링 + 프레임 재계산) |
-| `animated_drawings/config.py` | 모드 화이트리스트에 `live_stream` 추가 + OSC 파라미터 파싱 |
+| `animated_drawings/controller/controller.py` | `live_stream`, `multi_stream` MODE 팩토리 등록 |
+| `animated_drawings/controller/live_stream_controller.py` | 1인 실시간 컨트롤러 (OSC 폴링 + 프레임 재계산) |
+| `animated_drawings/controller/multi_stream_controller.py` | 다인 컨트롤러 (name↔tid 매핑, N인 캐릭터 각각 구동) |
+| `animated_drawings/config.py` | 모드 화이트리스트에 `live_stream` / `multi_stream` 추가 + OSC/PARTICIPANT_NAMES 파라미터 파싱 |
 | `animated_drawings/mvc_base_cfg.yaml` | `OSC_HOST` / `OSC_PORT` 기본값 추가 |
 
 모든 변경 지점은 `# LIVE_MIRROR_PATCH:` 주석으로 표시되어 있습니다.

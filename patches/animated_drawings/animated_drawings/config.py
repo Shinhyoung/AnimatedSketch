@@ -209,8 +209,9 @@ class ControllerConfig():
         try:
             self.mode: str = controller_cfg["MODE"]
             assert isinstance(self.mode, str), 'is not str'
-            # LIVE_MIRROR_PATCH: added 'live_stream' mode for real-time OSC-driven playback
-            assert self.mode in ('interactive', 'video_render', 'live_stream'), 'mode not interactive, video_render, or live_stream'
+            # LIVE_MIRROR_PATCH: added 'live_stream' (1인) and 'multi_stream' (N인 with FaceID)
+            assert self.mode in ('interactive', 'video_render', 'live_stream', 'multi_stream'), \
+                'mode not interactive, video_render, live_stream, or multi_stream'
         except (AssertionError, ValueError) as e:
             msg = f'Error in MODE config parameter: {e}'
             logging.critical(msg)
@@ -246,10 +247,12 @@ class ControllerConfig():
             logging.critical(msg)
             assert False, msg
 
-        # LIVE_MIRROR_PATCH: OSC receiver bind address for live_stream mode.
-        # Optional — defaults matched by LiveStreamController.
+        # LIVE_MIRROR_PATCH: OSC receiver bind address for live_stream / multi_stream mode.
+        # Optional — defaults matched by controllers.
         self.osc_host: str = controller_cfg.get('OSC_HOST', '127.0.0.1') if isinstance(controller_cfg, dict) else '127.0.0.1'
         self.osc_port: int = int(controller_cfg.get('OSC_PORT', 9000)) if isinstance(controller_cfg, dict) else 9000
+        # multi_stream 전용: 씬의 캐릭터 순서에 대응하는 이름 리스트
+        self.participant_names = controller_cfg.get('PARTICIPANT_NAMES', None) if isinstance(controller_cfg, dict) else None
 
 
 class CharacterConfig():

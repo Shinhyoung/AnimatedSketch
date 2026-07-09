@@ -106,6 +106,19 @@ class Controller():
             osc_host = getattr(controller_cfg, 'osc_host', '127.0.0.1')
             osc_port = getattr(controller_cfg, 'osc_port', 9000)
             return LiveStreamController(controller_cfg, scene, view, osc_host=osc_host, osc_port=osc_port)
+        elif controller_cfg.mode == 'multi_stream':
+            # LIVE_MIRROR_PATCH: N-person live pose mirroring with FaceID track_id 매핑
+            from animated_drawings.controller.multi_stream_controller import MultiStreamController
+            from animated_drawings.view.window_view import WindowView
+            assert isinstance(view, WindowView)
+            osc_host = getattr(controller_cfg, 'osc_host', '127.0.0.1')
+            osc_port = getattr(controller_cfg, 'osc_port', 9000)
+            participant_names = getattr(controller_cfg, 'participant_names', None)
+            return MultiStreamController(
+                controller_cfg, scene, view,
+                osc_host=osc_host, osc_port=osc_port,
+                participant_names=participant_names,
+            )
         else:
             msg = f'Unknown controller mode specified: {controller_cfg.mode}'
             logging.critical(msg)
